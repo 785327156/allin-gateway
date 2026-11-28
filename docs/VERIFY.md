@@ -1,0 +1,188 @@
+# 验收记录 · v2.0.0
+
+本文件记录 v2.0.0 在真机与本地环境上的实测结果。凡是未在真机验证的项目，都会明确标注。
+
+## 环境
+
+| 项 | 值 |
+| --- | --- |
+| 设备 | 25128PNA1C（nezha） |
+| Android | 17（SDK 37） |
+| 内核 | 6.12.69-android16 |
+| 管理器 | BakaSU v4.2.0-rc3 |
+| ksud | 4.2.0-rc3-118 (uapi: 6) |
+| 安装包 | `allin_gateway_v2.0.0.zip`，2.87 MB |
+
+## 一、安装（真机）
+
+用真机 ksud 安装，命令与输出：
+
+```
+$ /data/adb/ksud module install AllIn网关_KSU模块_v2.0.0_20261129.zip
+- Module size: 7.42 MB
+- Installing to /data/adb/modules_update/allin_gateway
+- Extracting module files
+- Running module installer
+- AllIn 网关 安装中
+- 已生成网关口令: 6619****
+- 自动选择端口: 7878
+- 运行目录: /data/local/tmp/allin_gw（uid 2000）
+- 网关只以 shell 权限运行，无 root
+- Installation complete
+- Module installed successfully!
+INSTALL_EXIT=0
+```
+
+结果：
+
+- 安装目录文件齐全：`bin/allin-gw`、`bin/ctl.sh`、`service.sh`、`guard.sh`、`watchdog.sh`、`boot-completed.sh`、`action.sh`、`uninstall.sh`、`webroot/`、`webui/`、`config.conf`、`data/config.json`
+- 权限：脚本 0755，二进制 0755
+- `customize.sh` 已在 `NVBASE/modules_update` 环境下正确找到 `$MODPATH`
+
+> 早前 v1.0.0 曾出现「安装后只剩 `module.prop` + `update` 占位」的失败。原因是包内缺少 `META-INF` 安装入口，且 `customize.sh` 里用了 `abort`。v2.0.0 已补 `META-INF/com/google/android/update-binary`，并把 `abort` 改成 `exit 1` 加 `ui_print`。
+
+## 二、启动与运行身份（真机）
+
+```
+$ sh /data/adb/modules_update/allin_gateway/bin/ctl.sh start
+{"ok":true,"data":{"state":"started","pid":25712,"port":7878}}
+```
+
+进程身份与资源：
+
+```
+Uid:     2000 2000 2000 2000
+Gid:     2000 2000 2000 2000
+VmRSS:   4064 kB
+VmSize:  1231624 kB
+Threads: 9
+```
+
+- 降权生效：UID/GID 均为 2000，不是 root
+- 常驻内存 4.0 MB（冷启动后），早期观测 5.4 MB
+- 9 个线程（HTTP 服务、控制口、定时任务）
+
+## 三、状态检查（真机）
+
+```
+{"ok":true,"data":{
+  "state":"running","pid":25712,"port":7878,"listening":true,
+  "runUid":"2000","hold":0,"autostart":1,"watchdog":1,"interval":60,
+  "authKeyHint":"6619****","version":"2.0.0","versionBin":"2.0.0",
+  "versionOk":true,"host":"0.0.0.0","runDir":"/data/local/tmp/allin_gw",
+  "gw":{"ok":true,"data":{...}}
+}}
+```
+
+`versionOk: true` 表示二进制内嵌版本标记与 `module.prop` 一致，用于发现「升级没刷全」。
+
+## 四、面板与接口（真机）
+
+| 请求 | 结果 |
+| --- | --- |
+| `GET /` | 200 |
+| `GET /app.js` | 200 |
+| `GET /style.css` | 200 |
+| `GET /api/health` | 200（免鉴权） |
+| `GET /v1/models` 无口令 | 401 |
+| `GET /v1/models` 带口令 | 200 |
+| `POST /api/ctl` 带口令 | 200 |
+
+`/api/ctl` 是给浏览器面板用的管理通道，与 unix socket 共用同一套命令派发；`shutdown` / `restart` 这类进程级命令被显式拒绝，只允许经 socket 执行。
+
+## 五、启停对称（真机）
+
+连续执行「启动 → 停止 → 立即启动」，全部通过：
+
+```
+{"ok":true,"data":{"state":"started","pid":26396,"port":7878}}
+{"ok":true,"data":{"state":"stopped"}}
+{"ok":true,"data":{"state":"started","pid":26788,"port":7878}}
+```
+
+停止后 `ps -A` 无残留 `allin-gw` 进程。
+
+### 修复过的问题：TIME_WAIT 误判
+
+首次回归时，停止后立刻启动会报「端口 7878 已被其他程序占用」。原因：
+
+```
+$ netstat -tln | grep 7878
+tcp  0  0 127.0.0.1:46532  127.0.0.1:7878  TIME_WAIT
+```
+
+Android 的 `netstat -l` 会把 `TIME_WAIT` 连接也列出来，而旧检测只匹配端口号。
+
+修复：改用 `ss -H -tln` 匹配本地地址列结尾，`netstat` 分支额外要求状态为 `LISTEN`。修复后连续启停正常。
+
+## 六、协议与流式（本地，mock 上游）
+
+以下在没有真实供应商的情况下，用 `test/mock-upstream.js` 起一个模拟 OpenAI / Anthropic 上游验证。
+
+| 项目 | 结果 |
+| --- | --- |
+| `/v1/models` 聚合（含 `group/<id>`） | 通过 |
+| OpenAI 入 → OpenAI 出（非流式） | 通过，usage 正确回填 |
+| OpenAI 入 → Anthropic 出 | 通过，`content[].text` 结构正确 |
+| Anthropic 入 → OpenAI 出 | 通过，`finish_reason` / `stop_reason` 映射正确 |
+| Anthropic 入 → Anthropic 出 | 通过 |
+| SSE 流式（双向） | 通过，逐块输出，`[DONE]` 与 `message_stop` 完整 |
+| tools / tool_calls 双向映射 | 通过 |
+| 图片生成透传 | 通过，body 未被改写 |
+| 首个上游 429 自动切换 | 通过，账本记 `switched: true` |
+| 错误 Key 返回 401 | 通过，不触发切换 |
+| cURL 解析生成模板 | 通过，`model` 被替换为变量 |
+
+## 七、守护与自愈（本地模拟，真机待重启验证）
+
+在本地模拟环境（同架构、同脚本）验证：
+
+- `guard.sh` 检测到网关被杀后，一个周期内自动重拉，日志记录 `[guard] 网关掉线，重拉`
+- `watchdog.sh` 单实例锁生效，重复启动时第二个立即退出
+- 端口配置变更后，`guard.sh` 检测到并重启到新端口，旧端口释放
+
+> 这一项用的是与真机完全相同的脚本和二进制，但未在真机经历完整开机周期。**重启后的完整生命周期（post-fs-data 启动、boot-completed 补检查、长时间值守）需要重启一次确认。**
+
+## 八、构建可复现（CI）
+
+GitHub Actions `build.yml` 首次运行成功：
+
+```
+构建 v2.0.0
+编译 linux/arm64
+打包完成 18 个文件
+大小: 2868 KB
+SHA256: d6b338911dc583957d0f77467f373f0a2a63ae9ff921e1a6a6c856dcb1673b44
+```
+
+与本地构建（2870 KB）差异来自 Go 编译时间戳，属正常。两次构建的二进制均为静态链接 arm64。
+
+## 九、尚未验证
+
+以下是本次没有覆盖、需要在后续版本补的：
+
+1. **真机开机自启全流程**：`service.sh` 在 post-fs-data 阶段执行、等待 `sys.boot_completed`、`boot-completed.sh` 补检查，需要重启一次观察 `allin.log`。
+2. **真实供应商端到端**：所有协议测试都用 mock 上游，没有用真实 OpenAI / Anthropic / DeepSeek 账号跑过完整对话。
+3. **网页会话类的 Cookie 注入**：注入逻辑已实现，但没有用真实网页会话验证过。
+4. **媒体接口跨协议**：生图与视频只做同构透传，未在真实上游验证过。
+5. **降权失败兜底**：没有 busybox 时退化为 root 启动的路径未在真机触发过（本机有 busybox）。
+6. **管理器 WebUI 通道**：面板的管理器入口依赖 `ksu.exec` 注入，本次只在浏览器通道验证过页面与接口。
+
+## 复现方式
+
+```sh
+# 本地起 mock 上游
+node test/mock-upstream.js &
+
+# 构建并解包
+./build.sh
+mkdir -p /tmp/m && unzip -o dist/allin_gateway_v2.0.0.zip -d /tmp/m
+
+# 造一份测试配置后启动
+sh /tmp/m/bin/ctl.sh start
+sh /tmp/m/bin/ctl.sh selftest
+
+# 真机安装
+adb push dist/allin_gateway_v2.0.0.zip /data/local/tmp/
+su -c '/data/adb/ksud module install /data/local/tmp/allin_gateway_v2.0.0.zip'
+```

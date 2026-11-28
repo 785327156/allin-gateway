@@ -142,6 +142,10 @@ tail -n 50 /data/adb/modules/allin_gateway/gateway.log   # 网关日志
 | 会话类 403 | 换 cURL 模板方式，把浏览器完整请求头一起带上 |
 | 网关反复重启 | 看 `allin.log` 的 `[guard]` 行，多为配置端口与实际不符 |
 
+## 验收
+
+真机与本地实测结果见 [docs/VERIFY.md](docs/VERIFY.md)，包含设备环境、安装日志、运行身份、接口探测、启停回归、协议测试，以及明确标注的未验证项。
+
 ## 卸载
 
 管理器里卸载即可，会停进程并清运行目录；配置保留在模块 `data/`。
