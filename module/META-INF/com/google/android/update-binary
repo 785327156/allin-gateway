@@ -1,0 +1,26 @@
+#!/system/bin/sh
+# shellcheck shell=ash
+# Magisk 安装入口：统一交给 customize.sh，兼容 ksud 与 Magisk 两类安装器。
+MODPATH="$NVBASE/modules_update/allin_gateway"
+SKIPMOUNT=true
+PROPFILE=true
+POSTFSDATA=false
+LATESTARTSERVICE=true
+
+print_modname() {
+    ui_print "********************************"
+    ui_print " AllIn 网关 v2.0.0"
+    ui_print " 纯 Go 网关 · 非 root 运行 · 双面板入口"
+    ui_print "********************************"
+}
+
+on_install() {
+    export MODPATH
+    sh "$MODPATH/customize.sh"
+}
+
+set_permissions() {
+    set_perm_recursive "$MODPATH" 0 0 0755 0644
+    set_perm "$MODPATH/bin/allin-gw" 0 0 0755
+    set_perm "$MODPATH/bin/ctl.sh" 0 0 0755
+}

@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.go text eol=lf
+*.js text eol=lf
+*.zip binary
+module/bin/allin-gw binary
