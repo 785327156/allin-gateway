@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const Version = "2.0.2"
+const Version = "2.0.4"
 
 // VersionMarker 供脚本用 strings 提取，校验二进制与 module.prop 是否一致。
 const VersionMarker = "allin_gw_version=" + Version

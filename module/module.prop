@@ -1,6 +1,6 @@
 id=allin_gateway
 name=AllIn 网关
-version=v2.0.2
-versionCode=20002
+version=v2.0.4
+versionCode=20004
 author=Little Code Sauce
 description=纯模块 AI 网关：OpenAI/Anthropic 双协议、SSE 流式、多账号轮换与故障切换、路由组、用量账本、脱敏；网关以 shell 权限运行（非 root），guard+watchdog 双进程监管，常驻约 15MB。不安装任何 APK，面板支持管理器 WebUI 与浏览器双入口。

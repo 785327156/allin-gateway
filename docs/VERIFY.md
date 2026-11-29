@@ -236,3 +236,26 @@ v2.0.0 在真机出现两个面板缺陷，网关本身一直正常（重启后 
 - 网关内嵌前端含 `renderLogin`
 - `open-url https://platform.deepseek.com/` 返回 `{"ok":true}`
 - `curl.parse` 实测：正确拆出 URL、鉴权头、请求体，生成 `{{.Model}}` 模板并识别 `deepseek-chat`
+
+
+---
+
+## 附：v2.0.3 / v2.0.4 管理器 WebUI 适配
+
+v2.0.2 在真机管理器 WebUI 里卡「加载中」，徽标「不可用」。v2.0.3 加入自检后拿到明确报错：
+
+```
+shell 返回: Error: Error invoking exec: Java bridge method can't be invoked on a non-injected object
+探测到的接口: ksu.exec(arity=0)
+```
+
+**根因**：Android WebView 的 JavascriptInterface 必须从注入对象上调用。代码把 `window.ksu.exec` 取成裸函数再调用，丢了 `this`，Java 层拒绝执行。
+
+**修复**：
+
+- 保存注入对象与方法名，用 `window.ksu.exec(...)` 形式调用
+- 依次尝试三参数、两参数、一参数三种调用签名
+- 进入页面先跑 `echo ALLIN_WEBUI_OK` 自检，失败直接显示接口名与错误，不再卡加载
+- 探测范围扩展到 `exec` / `execCmd` / `execSilent` / `shell` / `run` / `command`
+
+**v2.0.4 真机状态**：版本 2.0.4，`versionOk: true`，网关运行中，UID 2000，端口 7878。

@@ -2,23 +2,36 @@
 (function () {
   'use strict';
 
+  var APP_VERSION = '2.0.4';
   var CTL = null;          // 运行时探测出来的 ctl.sh 路径
   var state = { page: 'overview', status: null, cfg: null, logs: [], usage: null, recent: [] };
 
   // 不同管理器的 shell 接口形态不一样，逐个探测并记录，便于排障。
   var EXEC_KIND = 'none';
   var EXEC_FN = null;
+  var EXEC_OBJ = null;   // 必须从注入对象上调用方法，否则 Java bridge 报 non-injected object
   (function detectExec() {
-    var cands = [
-      ['ksu.exec',      window.ksu && window.ksu.exec],
-      ['ksud.exec',     window.ksud && window.ksud.exec],
-      ['kernelsu.exec', window.kernelsu && window.kernelsu.exec],
-      ['kernel.exec',   window.kernel && window.kernel.exec],
-      ['mmrl.exec',     window.mmrl && window.mmrl.exec]
+    var cands = [];
+    var roots = [
+      ['ksu', window.ksu], ['ksud', window.ksud], ['kernelsu', window.kernelsu],
+      ['kernel', window.kernel], ['KernelSU', window.KernelSU], ['mmrl', window.mmrl]
     ];
+    var methods = ['exec', 'execCmd', 'execSilent', 'shell', 'run', 'command'];
+    for (var r = 0; r < roots.length; r++) {
+      for (var m = 0; m < methods.length; m++) {
+        if (roots[r][1] && typeof roots[r][1][methods[m]] === 'function') {
+          cands.push([roots[r][0] + '.' + methods[m], roots[r][1][methods[m]], roots[r][1]]);
+        }
+      }
+    }
+    // 全局函数兜底
+    for (var g = 0; g < methods.length; g++) {
+      if (typeof window[methods[g]] === 'function') cands.push(['window.' + methods[g], window[methods[g]], window]);
+    }
     for (var i = 0; i < cands.length; i++) {
       if (typeof cands[i][1] === 'function') {
         EXEC_FN = cands[i][1];
+        EXEC_OBJ = cands[i][2];
         EXEC_KIND = cands[i][0] + '(arity=' + cands[i][1].length + ')';
         return;
       }
@@ -101,40 +114,61 @@
       }
       try {
         // 回调式：exec(cmd, opts, callback) 或 exec(cmd, callback)
-        if (EXEC_FN.length >= 3) {
-          EXEC_FN(cmd, { cwd: '/' }, function (code, out, err) {
-            // 个别实现只回传一个结果对象
-            if (code && typeof code === 'object') {
-              finish(code.errno || code.code || 0, code.stdout || code.out || '', code.stderr || code.err || '');
-            } else {
-              finish(code, out, err);
-            }
-          });
+        function cb3(code, out, err) {
+          if (code && typeof code === 'object') {
+            finish(code.errno || code.code || 0, code.stdout || code.out || '', code.stderr || code.err || '');
+          } else if (code && typeof code === 'string' && out === undefined) {
+            // 部分实现回调只有一个参数：stdout
+            finish(0, code, '');
+          } else {
+            finish(code, out, err);
+          }
+        }
+        // 先按三参数试；BakaSU 等分支可能把 options 省略，回调在第三位也没关系
+        try {
+          var ret3 = (EXEC_OBJ && EXEC_KIND.indexOf('.') > 0)
+            ? EXEC_OBJ[EXEC_KIND.split('.')[1]](cmd, { cwd: '/' }, cb3)
+            : EXEC_FN(cmd, { cwd: '/' }, cb3);
+          if (ret3 && typeof ret3.then === 'function') {
+            ret3.then(function (v) {
+              if (v && typeof v === 'object') finish(v.errno || v.code || 0, v.stdout || v.out || '', v.stderr || v.err || '');
+              else finish(0, typeof v === 'string' ? v : String(v), '');
+            }, function (e) { finish(1, '', String(e)); });
+          } else if (ret3 !== undefined && ret3 !== null) {
+            if (typeof ret3 === 'object') finish(ret3.errno || 0, ret3.stdout || ret3.out || '', ret3.stderr || ret3.err || '');
+            else finish(0, String(ret3), '');
+          }
           return;
+        } catch (e3) {
+          // 三参数抛错，退回两参数
         }
-        if (EXEC_FN.length === 2) {
-          EXEC_FN(cmd, function (code, out, err) {
-            if (code && typeof code === 'object') {
-              finish(code.errno || code.code || 0, code.stdout || code.out || '', code.stderr || code.err || '');
-            } else { finish(code, out, err); }
-          });
+        try {
+          var ret2 = (EXEC_OBJ && EXEC_KIND.indexOf('.') > 0)
+            ? EXEC_OBJ[EXEC_KIND.split('.')[1]](cmd, cb3)
+            : EXEC_FN(cmd, cb3);
+          if (ret2 && typeof ret2.then === 'function') {
+            ret2.then(function (v) {
+              if (v && typeof v === 'object') finish(v.errno || v.code || 0, v.stdout || v.out || '', v.stderr || v.err || '');
+              else finish(0, typeof v === 'string' ? v : String(v), '');
+            }, function (e) { finish(1, '', String(e)); });
+          }
           return;
-        }
-        // Promise 式：exec(cmd) → 字符串或 {errno,stdout,stderr}
-        var r = EXEC_FN(cmd, { cwd: '/' });
-        if (r && typeof r.then === 'function') {
-          r.then(function (v) {
-            if (v && typeof v === 'object') {
-              finish(v.errno || v.code || 0, v.stdout || v.out || '', v.stderr || v.err || '');
-            } else { finish(0, typeof v === 'string' ? v : String(v), ''); }
-          }, function (e) { finish(1, '', String(e)); });
+        } catch (e2) { /* 两参数也报错，再退回一参数 */ }
+        try {
+          var ret1 = (EXEC_OBJ && EXEC_KIND.indexOf('.') > 0)
+            ? EXEC_OBJ[EXEC_KIND.split('.')[1]](cmd)
+            : EXEC_FN(cmd);
+          if (ret1 && typeof ret1.then === 'function') {
+            ret1.then(function (v) {
+              if (v && typeof v === 'object') finish(v.errno || v.code || 0, v.stdout || v.out || '', v.stderr || v.err || '');
+              else finish(0, typeof v === 'string' ? v : String(v), '');
+            }, function (e) { finish(1, '', String(e)); });
+          } else if (ret1 !== undefined && ret1 !== null) {
+            if (typeof ret1 === 'object') finish(ret1.errno || 0, ret1.stdout || ret1.out || '', ret1.stderr || ret1.err || '');
+            else finish(0, String(ret1), '');
+          }
           return;
-        }
-        if (r && typeof r === 'object') {
-          finish(r.errno || 0, r.stdout || r.out || '', r.stderr || r.err || '');
-        } else {
-          finish(0, typeof r === 'string' ? r : String(r || ''), '');
-        }
+        } catch (e1) { finish(1, '', String(e1)); return; }
       } catch (e) { finish(1, '', String(e)); }
     });
     return withTimeout(p, 8000, 'shell 执行');
@@ -209,8 +243,8 @@
           watchdog: se.watchdog ? 1 : 0,
           interval: se.interval || 60,
           authKeyHint: (cf.server && cf.server.authKeyHint) || '',
-          version: '2.0.1',
-          versionBin: '2.0.1',
+          version: APP_VERSION,
+          versionBin: APP_VERSION,
           versionOk: true,
           host: (cf.server && cf.server.host) || '',
           runDir: '（浏览器模式）',
@@ -310,7 +344,7 @@
       var run = d.state === 'running' && d.listening;
       badge.textContent = run ? '运行中' : (d.state === 'running' ? '端口未监听' : '已停止');
       badge.className = 'badge ' + (run ? 'ok' : 'bad');
-      $('verText').textContent = 'v' + (d.version || '2.0.0') + (TRANSPORT.mode === 'http' ? ' · 浏览器' : '');
+      $('verText').textContent = 'v' + (d.version || APP_VERSION) + (TRANSPORT.mode === 'http' ? ' · 浏览器' : '');
       if (d.versionOk === false) {
         badge.textContent = '版本不一致';
         badge.className = 'badge bad';
@@ -350,9 +384,27 @@
     if (TRANSPORT.mode === 'none') {
       app.innerHTML = '<div class="card"><h2>无法连接</h2>' +
         '<p class="muted">当前环境既没有管理器的 shell 接口，也不是从网关地址打开。</p>' +
+        '<p class="muted">已探测到的接口：' + esc(EXEC_KIND) + '</p>' +
         '<p class="muted">两种可用方式：<br>1) 在 KernelSU 管理器里打开本模块的 WebUI；<br>' +
         '2) 浏览器访问 <code>http://127.0.0.1:7878/#key=你的口令</code>。</p></div>';
       return;
+    }
+    if (TRANSPORT.mode === 'ksu') {
+      // 先跑一次 echo，确认 shell 通道真的能用，避免页面停在「加载中」
+      try {
+        var probe = await sh('echo ALLIN_WEBUI_OK');
+        if ((probe.out || '').indexOf('ALLIN_WEBUI_OK') < 0) {
+          throw new Error('shell 返回：' + ((probe.out || probe.err || '').slice(0, 120)));
+        }
+      } catch (e) {
+        app.innerHTML = '<div class="card"><h2>管理器接口不可用</h2>' +
+          '<pre>' + esc(e.message || e) + '</pre>' +
+          '<p class="muted" style="margin-top:10px">探测到的接口：' + esc(EXEC_KIND) + '</p>' +
+          '<p class="muted">请改用浏览器打开：<code>http://127.0.0.1:7878/#key=口令</code>。功能完全一样。</p>' +
+          '<div class="row" style="margin-top:10px"><button class="btn" id="retryProbe">重试</button></div></div>';
+        $('retryProbe').onclick = render;
+        return;
+      }
     }
     app.innerHTML = '<div class="card"><p class="muted">加载中…</p></div>';
     try {
