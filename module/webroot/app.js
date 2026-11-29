@@ -2,10 +2,28 @@
 (function () {
   'use strict';
 
-  var KSU = window.ksu || window.ksud || null;
-  var MMRL = window.mmrl || null;
   var CTL = null;          // 运行时探测出来的 ctl.sh 路径
   var state = { page: 'overview', status: null, cfg: null, logs: [], usage: null, recent: [] };
+
+  // 不同管理器的 shell 接口形态不一样，逐个探测并记录，便于排障。
+  var EXEC_KIND = 'none';
+  var EXEC_FN = null;
+  (function detectExec() {
+    var cands = [
+      ['ksu.exec',      window.ksu && window.ksu.exec],
+      ['ksud.exec',     window.ksud && window.ksud.exec],
+      ['kernelsu.exec', window.kernelsu && window.kernelsu.exec],
+      ['kernel.exec',   window.kernel && window.kernel.exec],
+      ['mmrl.exec',     window.mmrl && window.mmrl.exec]
+    ];
+    for (var i = 0; i < cands.length; i++) {
+      if (typeof cands[i][1] === 'function') {
+        EXEC_FN = cands[i][1];
+        EXEC_KIND = cands[i][0] + '(arity=' + cands[i][1].length + ')';
+        return;
+      }
+    }
+  })();
 
   // ===== 工具 =====
   function $(id) { return document.getElementById(id); }
@@ -32,9 +50,7 @@
   //   http://127.0.0.1:端口/#key=口令 → 直接调网关 /api/ctl（浏览器也能开）
   var TRANSPORT = { mode: 'none', key: '' };
 
-  function canShell() {
-    return (KSU && typeof KSU.exec === 'function') || (MMRL && typeof MMRL.exec === 'function');
-  }
+  function canShell() { return !!EXEC_FN; }
 
   function hashKey() {
     var h = (location.hash || '').replace(/^#/, '');
@@ -63,32 +79,65 @@
     TRANSPORT.mode = 'none';
   }
 
+  function withTimeout(promise, ms, label) {
+    var timer = null;
+    return Promise.race([
+      promise,
+      new Promise(function (_, reject) {
+        timer = setTimeout(function () { reject(new Error(label + ' 超时（' + (ms / 1000) + '秒），管理器可能没有正确注入 shell 接口')); }, ms);
+      })
+    ]).then(function (v) { clearTimeout(timer); return v; },
+            function (e) { clearTimeout(timer); throw e; });
+  }
+
   async function sh(cmd) {
-    if (KSU && typeof KSU.exec === 'function') {
-      if (KSU.exec.length >= 3) {
-        return await new Promise(function (res) {
-          try {
-            KSU.exec(cmd, { cwd: '/' }, function (code, out, err) {
-              res({ code: code, out: out || '', err: err || '' });
-            });
-          } catch (e) { res({ code: 1, out: '', err: String(e) }); }
-        });
+    if (!EXEC_FN) throw new Error('当前环境没有可用的 shell 接口（检测到：' + EXEC_KIND + '）');
+    var p = new Promise(function (resolve, reject) {
+      var settled = false;
+      function finish(code, out, err) {
+        if (settled) return;
+        settled = true;
+        resolve({ code: code || 0, out: out || '', err: err || '' });
       }
       try {
-        var r = await KSU.exec(cmd, { cwd: '/' });
-        if (r && typeof r === 'object' && 'stdout' in r) {
-          return { code: r.errno || 0, out: r.stdout || '', err: r.stderr || '' };
+        // 回调式：exec(cmd, opts, callback) 或 exec(cmd, callback)
+        if (EXEC_FN.length >= 3) {
+          EXEC_FN(cmd, { cwd: '/' }, function (code, out, err) {
+            // 个别实现只回传一个结果对象
+            if (code && typeof code === 'object') {
+              finish(code.errno || code.code || 0, code.stdout || code.out || '', code.stderr || code.err || '');
+            } else {
+              finish(code, out, err);
+            }
+          });
+          return;
         }
-        return { code: 0, out: typeof r === 'string' ? r : String(r), err: '' };
-      } catch (e) { return { code: 1, out: '', err: String(e) }; }
-    }
-    if (MMRL && typeof MMRL.exec === 'function') {
-      try {
-        var rr = await MMRL.exec(cmd);
-        return { code: 0, out: String(rr || ''), err: '' };
-      } catch (e2) { return { code: 1, out: '', err: String(e2) }; }
-    }
-    throw new Error('当前环境没有可用的 shell 接口');
+        if (EXEC_FN.length === 2) {
+          EXEC_FN(cmd, function (code, out, err) {
+            if (code && typeof code === 'object') {
+              finish(code.errno || code.code || 0, code.stdout || code.out || '', code.stderr || code.err || '');
+            } else { finish(code, out, err); }
+          });
+          return;
+        }
+        // Promise 式：exec(cmd) → 字符串或 {errno,stdout,stderr}
+        var r = EXEC_FN(cmd, { cwd: '/' });
+        if (r && typeof r.then === 'function') {
+          r.then(function (v) {
+            if (v && typeof v === 'object') {
+              finish(v.errno || v.code || 0, v.stdout || v.out || '', v.stderr || v.err || '');
+            } else { finish(0, typeof v === 'string' ? v : String(v), ''); }
+          }, function (e) { finish(1, '', String(e)); });
+          return;
+        }
+        if (r && typeof r === 'object') {
+          finish(r.errno || 0, r.stdout || r.out || '', r.stderr || r.err || '');
+        } else {
+          finish(0, typeof r === 'string' ? r : String(r || ''), '');
+        }
+      } catch (e) { finish(1, '', String(e)); }
+    });
+    return withTimeout(p, 8000, 'shell 执行');
   }
 
   var CTL = null;
@@ -139,30 +188,34 @@
     var arg = m ? m[2].trim() : '';
 
     if (name === 'status') {
-      var st = { ok: false };
-      try { st = await httpCtl({ cmd: 'status' }); } catch (e) { st = { ok: false, error: e.message }; }
+      // httpCtl 返回的已经是响应里的 data，本身没有 ok 字段；
+      // 能拿到 pid/port 就说明网关在跑（否则 fetch 根本连不上）。
+      var st = null, stErr = '';
+      try { st = await httpCtl({ cmd: 'status' }); } catch (e) { stErr = e.message; }
       var se = {}, cf = {}, us = {};
       try { se = await httpCtl({ cmd: 'settings.get' }); } catch (e) { }
       try { cf = await httpCtl({ cmd: 'config.get' }); } catch (e) { }
       try { us = await httpCtl({ cmd: 'usage.summary', days: 1 }); } catch (e) { }
+      var running = !!(st && (st.pid || st.port));
       return {
         ok: true, data: {
-          state: st.ok ? 'running' : 'stopped',
-          pid: (st.data && st.data.pid) || 0,
-          port: (se.port) || ((st.data && st.data.port) || 0),
-          listening: st.ok === true,
+          state: running ? 'running' : 'stopped',
+          pid: (st && st.pid) || 0,
+          port: (se.port) || ((st && st.port) || 0),
+          listening: running,
           runUid: (se.runAsUid || 2000),
           hold: 0,
           autostart: se.autostart ? 1 : 0,
           watchdog: se.watchdog ? 1 : 0,
           interval: se.interval || 60,
           authKeyHint: (cf.server && cf.server.authKeyHint) || '',
-          version: '2.0.0',
-          versionBin: '2.0.0',
+          version: '2.0.1',
+          versionBin: '2.0.1',
           versionOk: true,
           host: (cf.server && cf.server.host) || '',
           runDir: '（浏览器模式）',
-          gw: { ok: st.ok === true, data: Object.assign({}, (st.data || {}), { today: us.today || null }) }
+          error: stErr,
+          gw: { ok: running, data: Object.assign({}, (st || {}), { today: us.today || null }) }
         }
       };
     }
@@ -258,7 +311,12 @@
         badge.className = 'badge bad';
       }
     } catch (e) {
-      var b = $('stateBadge'); b.textContent = '不可用'; b.className = 'badge bad';
+      var b = $('stateBadge');
+      if (b) {
+        b.textContent = '不可用';
+        b.className = 'badge bad';
+        b.title = '通道：' + TRANSPORT.mode + ' · shell：' + EXEC_KIND + ' · ' + (e.message || e);
+      }
     }
   }
 
@@ -938,7 +996,8 @@
     try { out.selftest = await call('selftest'); } catch (e) { out.selftest = { error: e.message }; }
     try { out.info = (await mod('info')).data; } catch (e) { out.info = { error: e.message }; }
     try { out.status = await mod('status'); } catch (e) { out.status = { error: e.message }; }
-    var brief = '模块 v' + ((out.status.data && out.status.data.version) || '1.0.0') +
+    var brief = '模块 v' + ((out.status.data && out.status.data.version) || '2.0.1') +
+      ' | 通道 ' + TRANSPORT.mode + ' | shell ' + EXEC_KIND +
       ' | 端口 ' + (out.info.port || '-') +
       ' | 自检 ' + (out.selftest && out.selftest.ok ? '通过' : '失败') +
       ' | 供应商 ' + ((out.status.data && out.status.data.gw && out.status.data.gw.data && out.status.data.gw.data.providers) || 0);
@@ -959,12 +1018,18 @@
     setInterval(async function () {
       await refreshStatus();
       var b = $('stateBadge');
-      if (b && state.status && state.status.data) {
-        var d = state.status.data;
-        var run = d.state === 'running' && d.listening;
-        b.textContent = run ? '运行中' : (d.state === 'running' ? '端口未监听' : '已停止');
-        b.className = 'badge ' + (run ? 'ok' : 'bad');
+      var d = state.status && state.status.data;
+      if (!b) return;
+      if (!d) {
+        b.textContent = '不可用';
+        b.className = 'badge bad';
+        b.title = '通道：' + TRANSPORT.mode + '，shell：' + EXEC_KIND;
+        return;
       }
+      var run = d.state === 'running' && d.listening;
+      b.textContent = run ? '运行中' : (d.state === 'running' ? '端口未监听' : '已停止');
+      b.className = 'badge ' + (run ? 'ok' : 'bad');
+      b.title = '通道：' + TRANSPORT.mode + (d.error ? ' · ' + d.error : '');
     }, 8000);
   }
 

@@ -186,3 +186,31 @@ sh /tmp/m/bin/ctl.sh selftest
 adb push dist/allin_gateway_v2.0.0.zip /data/local/tmp/
 su -c '/data/adb/ksud module install /data/local/tmp/allin_gateway_v2.0.0.zip'
 ```
+
+
+---
+
+## 附：v2.0.1 前端修复（真机复验）
+
+v2.0.0 在真机出现两个面板缺陷，网关本身一直正常（重启后 09:33 自启，UID 2000，端口 7878 监听）。
+
+**缺陷一：浏览器面板误报「已停止」**
+
+`httpCtl()` 已经把响应的 `data` 剥出来返回，但状态判定仍去找 `st.ok`，该字段不存在，永远为 false。修复为：能拿到 `pid` / `port` 即判定运行中。
+
+**缺陷二：管理器 WebUI 停在「加载中…」**
+
+`ksu.exec` 调用挂起后没有超时，Promise 永远 pending，页面卡在加载态。修复：
+
+- 探测 `ksu.exec` / `ksud.exec` / `kernelsu.exec` / `kernel.exec` / `mmrl.exec` 五种接口，记录形态与 arity
+- 兼容回调式（`exec(cmd, opts, cb)` / `exec(cmd, cb)`）与 Promise 式，回调返回对象也能解析
+- 所有 shell 调用加 8 秒超时，超时后给出明确错误而不是卡死
+- 徽标 `title` 与「诊断」页显示当前通道、shell 接口形态，便于定位
+
+**复验结果**
+
+- 直接覆盖模块文件并重启网关，版本显示 `2.0.1`，`versionOk: true`
+- `/api/ctl status` 返回 `pid:8505`、`port:7878`、`version:2.0.1`
+- `/api/ctl settings.get` 返回 `runAsUid:2000`、`autostart:true`、`watchdog:true`
+- 网关内嵌前端与模块目录前端均为修复版（均含 `EXEC_KIND` 探测）
+- 浏览器面板状态判定路径已用真实数据验证
