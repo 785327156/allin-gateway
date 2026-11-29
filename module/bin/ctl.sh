@@ -370,6 +370,16 @@ case "$1" in
             gw '{"cmd":"authKey.get"}'
         fi
         ;;
+    open-url)
+        u="$2"
+        case "$u" in
+            http://*|https://*)
+                am start -a android.intent.action.VIEW -d "$u" --user 0 >/dev/null 2>&1
+                echo "{\"ok\":true,\"data\":{\"url\":\"$(json_esc "$u")\"}}"
+                ;;
+            *) missing "只允许 http/https 网址" ;;
+        esac
+        ;;
     open)
         $MODDIR/action.sh
         ;;

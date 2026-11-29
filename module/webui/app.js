@@ -251,6 +251,11 @@
       window.open(location.pathname + location.hash, '_blank');
       return { ok: true, data: { url: location.href } };
     }
+    if (name === 'open-url') {
+      var u = arg.replace(/^['"]|['"]$/g, '');
+      window.open(u, '_blank');
+      return { ok: true, data: { url: u } };
+    }
     throw new Error('该操作只支持管理器 WebUI：' + cmd);
   }
 
@@ -268,9 +273,9 @@
 
   // ===== 导航 =====
   var PAGES = [
-    ['overview', '总览'], ['ingress', '接入'], ['providers', '供应商'], ['groups', '路由'],
-    ['usage', '用量'], ['govern', '治理'], ['privacy', '隐私'], ['logs', '日志'],
-    ['settings', '设置'], ['diag', '诊断']
+    ['overview', '总览'], ['login', '登录'], ['ingress', '接入'], ['providers', '供应商'],
+    ['groups', '路由'], ['usage', '用量'], ['govern', '治理'], ['privacy', '隐私'],
+    ['logs', '日志'], ['settings', '设置'], ['diag', '诊断']
   ];
 
   function renderNav() {
@@ -357,6 +362,7 @@
       }
       switch (state.page) {
         case 'overview': return renderOverview(app);
+        case 'login': return renderLogin(app);
         case 'ingress': return renderIngress(app);
         case 'providers': return renderProviders(app);
         case 'groups': return renderGroups(app);
@@ -373,6 +379,173 @@
         '<div class="row" style="margin-top:10px"><button class="btn" id="retryBtn">重试</button></div></div>';
       var rb = $('retryBtn'); if (rb) rb.onclick = render;
     }
+  }
+
+  // ---------- 登录中心 ----------
+  // 打开供应商官网让用户自己登录；回来后粘贴凭据，自动识别格式并建好供应商。
+  var SITES = [
+    { key: 'deepseek', name: 'DeepSeek', home: 'https://platform.deepseek.com/', kind: 'openai',
+      base: 'https://api.deepseek.com/v1', models: 'deepseek-chat\ndeepseek-reasoner',
+      tip: '登录后到 API Keys 页创建 Key，以 sk- 开头' },
+    { key: 'openai', name: 'OpenAI', home: 'https://platform.openai.com/', kind: 'openai',
+      base: 'https://api.openai.com/v1', models: 'gpt-4o-mini\ngpt-4o',
+      tip: '登录后到 API keys 页创建 Key，以 sk- 开头' },
+    { key: 'anthropic', name: 'Anthropic', home: 'https://console.anthropic.com/', kind: 'anthropic',
+      base: 'https://api.anthropic.com/v1', models: 'claude-sonnet-4-5-20250929',
+      tip: '登录后到 API Keys 页创建 Key，以 sk-ant- 开头' },
+    { key: 'siliconflow', name: '硅基流动', home: 'https://cloud.siliconflow.cn/', kind: 'openai',
+      base: 'https://api.siliconflow.cn/v1', models: '',
+      tip: '登录后到 API 密钥页创建 Key' },
+    { key: 'openrouter', name: 'OpenRouter', home: 'https://openrouter.ai/', kind: 'openai',
+      base: 'https://openrouter.ai/api/v1', models: '',
+      tip: '登录后到 Keys 页创建 Key，以 sk-or- 开头' },
+    { key: 'hunyuan', name: '腾讯混元', home: 'https://cloud.tencent.com/product/hunyuan', kind: 'openai',
+      base: 'https://api.hunyuan.cloud.tencent.com/v1', models: 'hunyuan-turbo',
+      tip: '需在腾讯云控制台开通并创建 API Key' },
+    { key: 'minimax', name: 'MiniMax', home: 'https://platform.minimaxi.com/', kind: 'openai',
+      base: 'https://api.minimaxi.com/v1', models: 'MiniMax-Text-01',
+      tip: '登录后到接口密钥页创建 Key' },
+    { key: 'custom', name: '自定义网页', home: '', kind: 'openai',
+      base: '', models: '', tip: '自己提供网址，用 cURL 方式接入' }
+  ];
+
+  async function openExternal(url) {
+    if (!url) { toast('这个供应商没有预设网址'); return; }
+    try {
+      await mod('open-url ' + q(url));
+      toast('已打开浏览器');
+    } catch (e) {
+      // 浏览器模式窗口可能被拦，退回直接跳转
+      try { window.open(url, '_blank'); toast('已打开新窗口'); }
+      catch (e2) { toast('请在系统浏览器打开：' + url); }
+    }
+  }
+
+  async function renderLogin(app) {
+    var html = '<div class="card"><h2>登录中心</h2>' +
+      '<p class="muted">点供应商打开官网登录。登录完成后，把凭据粘到下面的框里，模块会自动识别格式并建好供应商。</p>' +
+      '<p class="muted" style="margin-top:6px">纯模块没有独立浏览器，读不到系统浏览器的 Cookie，所以最后一步需要你复制一次。之后所有请求由模块自动带上。</p></div>';
+
+    html += '<div class="card"><h2>1. 打开官网登录</h2><div class="list">';
+    SITES.forEach(function (s) {
+      html += '<div class="item"><div class="between"><div><div class="t">' + esc(s.name) + '</div>' +
+        '<div class="s">' + esc(s.tip) + '</div></div>' +
+        '<button class="btn primary" data-site="' + esc(s.key) + '">打开</button></div></div>';
+    });
+    html += '</div><div class="row" style="margin-top:10px">' +
+      '<input id="customUrl" placeholder="也可以粘贴任意登录网址" style="flex:1">' +
+      '<button class="btn" id="openCustom">打开</button></div></div>';
+
+    html += '<div class="card"><h2>2. 粘贴凭据</h2>' +
+      '<label class="field"><span>支持四种格式：API Key、Cookie、cURL 命令、JSON token</span>' +
+      '<textarea id="credText" placeholder="粘贴 api key，或从浏览器复制的 Cookie，或 F12 复制的 cURL"></textarea></label>' +
+      '<label class="field"><span>归属供应商（帮模块匹配 Base URL 和模型，可先留空）</span><select id="credSite">' +
+      '<option value="">自动识别</option>' +
+      SITES.map(function (s) { return '<option value="' + esc(s.key) + '">' + esc(s.name) + '</option>'; }).join('') +
+      '</select></label>' +
+      '<div class="row"><button class="btn primary" id="credParse">识别并预览</button></div>' +
+      '<div id="credResult" class="hide"></div></div>';
+
+    app.innerHTML = html;
+
+    app.querySelectorAll('[data-site]').forEach(function (b) {
+      b.onclick = function () {
+        var s = SITES.find(function (x) { return x.key === b.dataset.site; });
+        if (s && s.home) openExternal(s.home);
+        else if (s) {
+          toast('自定义网址已选中，请在上方输入');
+          $('credSite').value = 'custom';
+          $('credText').focus();
+        }
+      };
+    });
+    $('openCustom').onclick = function () {
+      var u = $('customUrl').value.trim();
+      if (u && !/^https?:\/\//.test(u)) u = 'https://' + u;
+      openExternal(u);
+    };
+    $('credParse').onclick = function () { previewCredential(); };
+  }
+
+  async function previewCredential() {
+    var text = ($('credText').value || '').trim();
+    var siteKey = $('credSite').value;
+    var box = $('credResult');
+    box.classList.remove('hide');
+    if (!text) { box.innerHTML = '<p class="muted">先粘贴凭据</p>'; return; }
+    box.innerHTML = '<p class="muted">识别中…</p>';
+
+    var kind = '', info = {}, site = SITES.find(function (x) { return x.key === siteKey; });
+
+    try {
+      if (/^curl\b/i.test(text)) {
+        var r = await call('curl.parse', { text: text });
+        kind = 'cURL 模板';
+        info = { parsed: r.parsed, template: r.template };
+        if (!site && r.parsed && r.parsed.host) {
+          site = SITES.find(function (x) { return r.parsed.host.indexOf(x.base.split('/')[2]) >= 0; });
+        }
+      } else if (/^[A-Za-z0-9_\-]+\s*=/.test(text) && text.indexOf(';') >= 0) {
+        kind = '网页会话 Cookie';
+        info = { cookie: text };
+      } else if (/^sk-/.test(text) || /^[A-Za-z0-9._\-]{24,}$/.test(text)) {
+        kind = 'API Key';
+        info = { key: text };
+        if (!site) {
+          if (/^sk-ant-/.test(text)) site = SITES.find(function (x) { return x.key === 'anthropic'; });
+          else if (/^sk-or-/.test(text)) site = SITES.find(function (x) { return x.key === 'openrouter'; });
+        }
+      } else {
+        try {
+          var j = JSON.parse(text);
+          kind = 'JSON 凭据';
+          info = { json: j };
+        } catch (e) {
+          kind = '原始文本';
+          info = { raw: text.slice(0, 200) };
+        }
+      }
+    } catch (e) {
+      box.innerHTML = '<pre>' + esc(e.message || e) + '</pre>';
+      return;
+    }
+
+    var name = site ? site.name : '自定义供应商';
+    var baseURL = site ? site.base : (info.parsed && info.parsed.host ? info.parsed.host : '');
+    var sessionType = kind === '网页会话 Cookie' ? 'cookie' : 'bearer';
+    var summary = '识别为：' + esc(kind) + '\n' +
+      '归属：' + esc(name) + '\n' +
+      'Base URL：' + esc(baseURL || '（需手动填）') + '\n' +
+      '会话方式：' + esc(sessionType);
+
+    box.innerHTML = '<pre>' + esc(summary) + '</pre>' +
+      '<div class="row" style="margin-top:10px">' +
+      '<button class="btn primary" id="credCreate">创建供应商</button>' +
+      '<button class="btn" id="credEdit">手动修改</button></div>';
+
+    $('credCreate').onclick = async function () {
+      var id = 'p' + Math.random().toString(36).slice(2, 8);
+      var account = {
+        id: 'a' + Math.random().toString(36).slice(2, 8),
+        name: '登录账号', enabled: true, weight: 1
+      };
+      if (info.key) account.apiKey = info.key;
+      if (info.cookie) account.cookie = info.cookie;
+      var payload = {
+        id: id, name: name, kind: site ? site.kind : 'openai',
+        baseURL: baseURL, models: site ? site.models.split('\n').filter(Boolean) : [],
+        enabled: true, weight: 1, cooldownSec: 60,
+        sessionType: sessionType, accounts: [account],
+        template: info.template || null
+      };
+      try {
+        await call('provider.save', { provider: payload });
+        toast('已创建 ' + name);
+        state.cfg = null;
+        go('providers');
+      } catch (e) { toast(e.message); }
+    };
+    $('credEdit').onclick = function () { go('providers'); };
   }
 
   function runLabel(uid) {

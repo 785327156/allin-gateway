@@ -214,3 +214,25 @@ v2.0.0 在真机出现两个面板缺陷，网关本身一直正常（重启后 
 - `/api/ctl settings.get` 返回 `runAsUid:2000`、`autostart:true`、`watchdog:true`
 - 网关内嵌前端与模块目录前端均为修复版（均含 `EXEC_KIND` 探测）
 - 浏览器面板状态判定路径已用真实数据验证
+
+
+---
+
+## 附：v2.0.2 登录中心（真机复验）
+
+新增「登录」页签：
+
+- 预置 DeepSeek、OpenAI、Anthropic、硅基流动、OpenRouter、腾讯混元、MiniMax 七个官网入口，点一下用 `am start` 打开系统浏览器
+- 支持自定义登录网址
+- 粘贴凭据后自动识别四种格式：API Key、网页 Cookie、cURL 命令、JSON token
+- 自动匹配供应商、填好 Base URL 与模型，一键建成供应商
+- 新增 `ctl.sh open-url <网址>`，仅接受 http/https
+
+**关于自动获取**：模块没有独立 WebView，读不到系统浏览器的 Cookie 存储，零操作自动抓取做不到通用方案。流程是「打开官网登录 → 复制一次凭据 → 模块自动解析配置」。
+
+**真机复验**
+
+- 版本 `2.0.2`，`versionOk: true`，UID 2000，端口 7878 正常
+- 网关内嵌前端含 `renderLogin`
+- `open-url https://platform.deepseek.com/` 返回 `{"ok":true}`
+- `curl.parse` 实测：正确拆出 URL、鉴权头、请求体，生成 `{{.Model}}` 模板并识别 `deepseek-chat`
