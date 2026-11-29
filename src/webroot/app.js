@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '2.0.4';
+  var APP_VERSION = '2.0.5';
   var CTL = null;          // 运行时探测出来的 ctl.sh 路径
   var state = { page: 'overview', status: null, cfg: null, logs: [], usage: null, recent: [] };
 
@@ -10,6 +10,7 @@
   var EXEC_KIND = 'none';
   var EXEC_FN = null;
   var EXEC_OBJ = null;   // 必须从注入对象上调用方法，否则 Java bridge 报 non-injected object
+  var EXEC_METHOD = '';  // 方法名单独存，不要从 EXEC_KIND 字符串里解析
   (function detectExec() {
     var cands = [];
     var roots = [
@@ -32,6 +33,7 @@
       if (typeof cands[i][1] === 'function') {
         EXEC_FN = cands[i][1];
         EXEC_OBJ = cands[i][2];
+        EXEC_METHOD = methods[m];
         EXEC_KIND = cands[i][0] + '(arity=' + cands[i][1].length + ')';
         return;
       }
@@ -126,8 +128,8 @@
         }
         // 先按三参数试；BakaSU 等分支可能把 options 省略，回调在第三位也没关系
         try {
-          var ret3 = (EXEC_OBJ && EXEC_KIND.indexOf('.') > 0)
-            ? EXEC_OBJ[EXEC_KIND.split('.')[1]](cmd, { cwd: '/' }, cb3)
+          var ret3 = (EXEC_OBJ && EXEC_METHOD)
+            ? EXEC_OBJ[EXEC_METHOD](cmd, { cwd: '/' }, cb3)
             : EXEC_FN(cmd, { cwd: '/' }, cb3);
           if (ret3 && typeof ret3.then === 'function') {
             ret3.then(function (v) {
@@ -143,8 +145,8 @@
           // 三参数抛错，退回两参数
         }
         try {
-          var ret2 = (EXEC_OBJ && EXEC_KIND.indexOf('.') > 0)
-            ? EXEC_OBJ[EXEC_KIND.split('.')[1]](cmd, cb3)
+          var ret2 = (EXEC_OBJ && EXEC_METHOD)
+            ? EXEC_OBJ[EXEC_METHOD](cmd, cb3)
             : EXEC_FN(cmd, cb3);
           if (ret2 && typeof ret2.then === 'function') {
             ret2.then(function (v) {
@@ -155,8 +157,8 @@
           return;
         } catch (e2) { /* 两参数也报错，再退回一参数 */ }
         try {
-          var ret1 = (EXEC_OBJ && EXEC_KIND.indexOf('.') > 0)
-            ? EXEC_OBJ[EXEC_KIND.split('.')[1]](cmd)
+          var ret1 = (EXEC_OBJ && EXEC_METHOD)
+            ? EXEC_OBJ[EXEC_METHOD](cmd)
             : EXEC_FN(cmd);
           if (ret1 && typeof ret1.then === 'function') {
             ret1.then(function (v) {

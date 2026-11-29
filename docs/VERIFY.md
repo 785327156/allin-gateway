@@ -259,3 +259,16 @@ shell 返回: Error: Error invoking exec: Java bridge method can't be invoked on
 - 探测范围扩展到 `exec` / `execCmd` / `execSilent` / `shell` / `run` / `command`
 
 **v2.0.4 真机状态**：版本 2.0.4，`versionOk: true`，网关运行中，UID 2000，端口 7878。
+
+
+---
+
+## 附：v2.0.5 方法名解析修复
+
+v2.0.4 修了 non-injected object 后，真机又报 `TypeError: EXEC_OBJ[EXEC_KIND.split('.')[1]] is not a function`。
+
+**原因**：`EXEC_KIND` 存的是展示用字符串 `ksu.exec(arity=0)`，从中 split 得到的是 `exec(arity=0)`，不是方法名 `exec`。
+
+**修复**：新增 `EXEC_METHOD` 变量，探测到方法时直接保存方法名，调用时用 `EXEC_OBJ[EXEC_METHOD](...)`。
+
+**v2.0.5 真机**：版本 2.0.5，网关运行中，UID 2000，端口 7878。
